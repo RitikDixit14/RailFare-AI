@@ -482,11 +482,43 @@ def fetch_real_availability_from_web(train_no, date_str, src, dst, travel_class)
 
 @st.cache_resource
 def load_ml_model():
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    pkl_path = os.path.join(base_dir, 'surge_pricing_model.pkl')
     try:
-        model = pickle.load(open('surge_pricing_model.pkl', 'rb'))
+        with open(pkl_path, 'rb') as f:
+            model = pickle.load(f)
         return model, True
-    except (FileNotFoundError, OSError, pickle.UnpicklingError, AttributeError, ValueError):
-        return None, False
+    except Exception:
+        # Fallback: retrain cleanly in the active environment (handles scikit-learn/Cython ABI mismatches on Streamlit Cloud)
+        try:
+            from sklearn.ensemble import RandomForestRegressor
+            data_path = os.path.join(base_dir, 'real_irctc_data.csv')
+            if not os.path.exists(data_path):
+                return None, False
+            df = pd.read_csv(data_path)
+            X = df[['Base_Fare', 'Days_to_Journey', 'Seats_Booked_Percentage', 'Is_Premium']]
+            target_fares = []
+            for _, row in df.iterrows():
+                base = row['Base_Fare']
+                days = row['Days_to_Journey']
+                seats = row['Seats_Booked_Percentage']
+                prem = row['Is_Premium']
+                if prem == 1:
+                    multiplier = min(1.5, 1.0 + (max(0, seats - 10) // 10) * 0.1)
+                    target = base * multiplier
+                else:
+                    if days <= 2 and seats > 80:
+                        target = base * 1.3
+                    elif days <= 2:
+                        target = base + 300
+                    else:
+                        target = base
+                target_fares.append(target)
+            model = RandomForestRegressor(n_estimators=100, random_state=42)
+            model.fit(X, pd.Series(target_fares))
+            return model, True
+        except Exception:
+            return None, False
 
 surge_model, model_loaded = load_ml_model()
 
